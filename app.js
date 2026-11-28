@@ -11,11 +11,22 @@ const CONFIG = {
 
 const $ = (s) => document.querySelector(s);
 const LS_LOCAL = 'antijudol.links';
-const LS_CACHE = 'antijudol.cache';
 const HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
-const BATCH = 20;
+const PAGE_SIZE = 50; // Jumlah link per halaman agar enteng
+const BATCH_SIZE = 20; // 20 link per bagian
+const BATCHES_PER_PAGE = 10; // Tampilkan 10 batch sekaligus
 
-const state = { links: [], mode: 'local', error: '', batches: null, view: localStorage.getItem('antijudol.view') || 'detail' };
+const state = {
+  total: 0,
+  page: 1,
+  search: '',
+  links: [], // link yang aktif di halaman ini
+  mode: 'local',
+  error: '',
+  batches: null,
+  batchPage: 1,
+  view: localStorage.getItem('antijudol.view') || 'detail',
+};
 
 const isConfigured = () => !!(CONFIG.SUPABASE_URL && CONFIG.SUPABASE_ANON_KEY);
 
@@ -49,10 +60,30 @@ function headers() {
   return { apikey: CONFIG.SUPABASE_ANON_KEY, Authorization: 'Bearer ' + CONFIG.SUPABASE_ANON_KEY };
 }
 
-async function dbLoad() {
-  const r = await fetch(CONFIG.SUPABASE_URL + '/rest/v1/links?select=host,url&order=created_at.asc', { headers: headers() });
+// Ambil total data & link per page dengan pagination Range header
+async function dbFetchPage(page = 1, search = '') {
+  const from = (page - 1) * PAGE_SIZE;
+  const to = from + PAGE_SIZE - 1;
+  let url = CONFIG.SUPABASE_URL + '/rest/v1/links?select=host,url&order=created_at.desc';
+  if (search) {
+    url += '&host=ilike.*' + encodeURIComponent(search) + '*';
+  }
+  const r = await fetch(url, {
+    headers: {
+      ...headers(),
+      Range: `${from}-${to}`,
+      Prefer: 'count=exact',
+    },
+  });
   if (!r.ok) throw new Error('HTTP ' + r.status);
-  return r.json();
+  const rangeHeader = r.headers.get('content-range'); // format: 0-49/576000
+  let total = 0;
+  if (rangeHeader) {
+    const parts = rangeHeader.split('/');
+    if (parts[1] && parts[1] !== '*') total = parseInt(parts[1], 10);
+  }
+  const data = await r.json();
+  return { data, total };
 }
 
 async function dbAdd(rows) {
@@ -62,7 +93,7 @@ async function dbAdd(rows) {
     body: JSON.stringify(rows),
   });
   if (!r.ok) throw new Error('HTTP ' + r.status + ': ' + (await r.text()).slice(0, 120));
-  return r.json();
+  return r.json(); // Mengembalikan rows yang benar-benar tersimpan (baru)
 }
 
 async function dbDelete(host) {
@@ -72,19 +103,22 @@ async function dbDelete(host) {
   });
   if (!r.ok) throw new Error('HTTP ' + r.status + ': ' + (await r.text()).slice(0, 120));
   const rows = await r.json();
-  if (!rows.length) throw new Error('tidak terhapus (cek policy delete di Supabase, lihat README)');
+  if (!rows.length) throw new Error('tidak terhapus (cek policy delete di Supabase)');
 }
 
 async function removeLink(host, btn) {
   if (!confirm('Hapus ' + host + ' dari database?')) return;
   btn.disabled = true;
   try {
-    if (state.mode === 'online') await dbDelete(host);
-    state.links = state.links.filter((l) => l.host !== host);
-    if (state.batches) splitBatches();
-    saveLocal(state.mode === 'online' ? LS_CACHE : LS_LOCAL);
+    if (state.mode === 'online') {
+      await dbDelete(host);
+    } else {
+      let local = readLocal(LS_LOCAL);
+      local = local.filter((l) => l.host !== host);
+      saveLocal(LS_LOCAL, local);
+    }
     $('#summary').textContent = host + ' dihapus.';
-    render();
+    await loadCurrentPage();
   } catch (e) {
     btn.disabled = false;
     alert('Gagal hapus: ' + e.message);
@@ -92,18 +126,20 @@ async function removeLink(host, btn) {
 }
 
 async function removeAll() {
-  if (!state.links.length) return;
-  if (!confirm('Hapus SEMUA ' + state.links.length + ' link dari database? Tidak bisa dibatalkan.')) return;
+  if (state.total === 0) return;
+  if (!confirm('Hapus SEMUA ' + state.total.toLocaleString() + ' link dari database? Tidak bisa dibatalkan.')) return;
   const btn = $('#deleteAll');
   btn.disabled = true;
   try {
     if (state.mode === 'online') {
       const r = await fetch(CONFIG.SUPABASE_URL + '/rest/v1/links?host=not.is.null', { method: 'DELETE', headers: headers() });
       if (!r.ok) throw new Error('HTTP ' + r.status + ': ' + (await r.text()).slice(0, 120));
+    } else {
+      saveLocal(LS_LOCAL, []);
     }
     state.links = [];
+    state.total = 0;
     state.batches = null;
-    saveLocal(state.mode === 'online' ? LS_CACHE : LS_LOCAL);
     $('#summary').textContent = 'Semua link dihapus.';
     render();
   } catch (e) {
@@ -113,18 +149,7 @@ async function removeAll() {
   }
 }
 
-function merge(rows) {
-  const have = new Set(state.links.map((l) => l.host));
-  for (const r of rows) {
-    if (!r || !r.host || have.has(r.host)) continue;
-    have.add(r.host);
-    state.links.push({ host: r.host, url: r.url });
-  }
-  state.links.sort((a, b) => (a.host < b.host ? -1 : a.host > b.host ? 1 : 0));
-}
-
-const saveLocal = (key) => localStorage.setItem(key, JSON.stringify(state.links));
-
+const saveLocal = (key, data) => localStorage.setItem(key, JSON.stringify(data));
 function readLocal(key) {
   try { return JSON.parse(localStorage.getItem(key) || '[]'); } catch { return []; }
 }
@@ -138,16 +163,15 @@ async function isAlive(host) {
   ];
   for (const url of endpoints) {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 5000);
+    const timer = setTimeout(() => ctrl.abort(), 4000);
     try {
       const r = await fetch(url, { signal: ctrl.signal, headers: { Accept: 'application/dns-json' } });
       if (!r.ok) continue;
       const j = await r.json();
       if ((j.Answer || []).length) return true;
-      if (j.Status === 3) return false; // NXDOMAIN = domain tidak ada
-      return null;                      // NODATA / jawaban aneh = tak terverifikasi
+      if (j.Status === 3) return false;
+      return null;
     } catch {
-      /* timeout / CORS / offline -> coba endpoint berikutnya */
     } finally {
       clearTimeout(timer);
     }
@@ -180,49 +204,158 @@ async function onSubmit(ev) {
     return;
   }
 
-  const have = new Set(state.links.map((l) => l.host));
-  const fresh = items.filter((i) => !have.has(i.host));
-  const dupes = items.length - fresh.length;
-
   btn.disabled = true;
-  summary.textContent = 'Memeriksa ' + fresh.length + ' link baru...';
+  summary.textContent = 'Memeriksa DNS ' + items.length + ' domain...';
 
-  const checked = await pool(fresh, 6, async (it) => ({ ...it, ok: await isAlive(it.host) }));
+  const checked = await pool(items, 6, async (it) => ({ ...it, ok: await isAlive(it.host) }));
   const keep = checked.filter((x) => x.ok !== false);
   const dead = checked.filter((x) => x.ok === false);
   const unknown = keep.filter((x) => x.ok === null).length;
 
+  let savedCount = 0;
+  let dupesCount = 0;
   let err = '';
+
   if (keep.length) {
-    let saved = keep;
     if (state.mode === 'online') {
       try {
-        saved = await dbAdd(keep.map(({ host, url }) => ({ host, url })));
+        const savedRows = await dbAdd(keep.map(({ host, url }) => ({ host, url })));
+        savedCount = savedRows.length;
+        dupesCount = keep.length - savedCount;
       } catch (e) {
         err = e.message;
-        state.mode = 'local';
-        state.error = err;
       }
+    } else {
+      let local = readLocal(LS_LOCAL);
+      const exist = new Set(local.map((l) => l.host));
+      const toAdd = keep.filter((k) => !exist.has(k.host));
+      local.push(...toAdd);
+      saveLocal(LS_LOCAL, local);
+      savedCount = toAdd.length;
+      dupesCount = keep.length - savedCount;
     }
-    merge(saved);
-    saveLocal(state.mode === 'online' ? LS_CACHE : LS_LOCAL);
   }
 
-  const parts = [keep.length + ' disimpan', dupes + ' duplikat', dead.length + ' mati'];
+  const parts = [savedCount + ' disimpan baru', dupesCount + ' duplikat', dead.length + ' mati'];
   if (unknown) parts.push(unknown + ' tak terverifikasi');
-  if (err) parts.push('DB gagal, disimpan lokal: ' + err);
+  if (err) parts.push('Gagal DB: ' + err);
   summary.textContent = parts.join(' · ');
 
   $('#input').value = dead.map((d) => d.url).join('\n');
   btn.disabled = false;
+  await loadCurrentPage();
+}
+
+async function loadCurrentPage() {
+  if (state.mode === 'online') {
+    try {
+      const res = await dbFetchPage(state.page, state.search);
+      state.links = res.data;
+      state.total = res.total;
+    } catch (e) {
+      state.error = e.message;
+    }
+  } else {
+    let local = readLocal(LS_LOCAL);
+    if (state.search) {
+      local = local.filter((l) => l.host.includes(state.search.toLowerCase()));
+    }
+    state.total = local.length;
+    const start = (state.page - 1) * PAGE_SIZE;
+    state.links = local.slice(start, start + PAGE_SIZE);
+  }
   render();
 }
 
-function splitBatches() {
-  const urls = state.links.map((l) => l.url);
-  state.batches = [];
-  for (let i = 0; i < urls.length; i += BATCH) state.batches.push(urls.slice(i, i + BATCH));
-  render();
+/* ============ DOWNLOAD TXT STREAMING ============ */
+
+async function downloadTxt() {
+  const btn = $('#downloadTxt');
+  const origText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Menyiapkan...';
+
+  try {
+    let allUrls = [];
+    if (state.mode === 'online') {
+      btn.textContent = 'Mengunduh...';
+      let page = 0;
+      const step = 1000;
+      let hasMore = true;
+      while (hasMore) {
+        const from = page * step;
+        const to = from + step - 1;
+        const r = await fetch(CONFIG.SUPABASE_URL + '/rest/v1/links?select=url&order=created_at.asc', {
+          headers: { ...headers(), Range: `${from}-${to}` },
+        });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const chunk = await r.json();
+        if (!chunk.length) break;
+        for (const item of chunk) allUrls.push(item.url);
+        btn.textContent = `${allUrls.length.toLocaleString()} diunduh...`;
+        if (chunk.length < step) hasMore = false;
+        page++;
+      }
+    } else {
+      const local = readLocal(LS_LOCAL);
+      allUrls = local.map((l) => l.url);
+    }
+
+    if (!allUrls.length) {
+      alert('Tidak ada link untuk di-download.');
+      return;
+    }
+
+    const blob = new Blob([allUrls.join('\n')], { type: 'text/plain;charset=utf-8' });
+    const u = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = u;
+    a.download = `database-link-judol-${allUrls.length}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(u);
+  } catch (e) {
+    alert('Gagal mendownload txt: ' + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origText;
+  }
+}
+
+/* ============ PECAH BATCH DENGAN PAGINATION ============ */
+
+async function loadBatches() {
+  const btn = $('#splitBtn');
+  btn.disabled = true;
+  btn.textContent = 'Memuat...';
+
+  try {
+    let urls = [];
+    if (state.mode === 'online') {
+      // Ambil hingga 500 link untuk 25 batch pertama agar tidak hang
+      const r = await fetch(CONFIG.SUPABASE_URL + '/rest/v1/links?select=url&order=created_at.asc&limit=1000', {
+        headers: headers(),
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const data = await r.json();
+      urls = data.map((d) => d.url);
+    } else {
+      urls = readLocal(LS_LOCAL).map((l) => l.url);
+    }
+
+    state.batches = [];
+    for (let i = 0; i < urls.length; i += BATCH_SIZE) {
+      state.batches.push(urls.slice(i, i + BATCH_SIZE));
+    }
+    state.batchPage = 1;
+    renderBatches();
+  } catch (e) {
+    alert('Gagal memuat batch: ' + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Muat Pecahan';
+  }
 }
 
 async function copyText(text, btn) {
@@ -246,36 +379,43 @@ async function copyText(text, btn) {
 
 /* ============ RENDER ============ */
 
-function agentUrl() {
-  if (!isConfigured()) return 'Belum dikonfigurasi: isi CONFIG di app.js (lihat README.md)';
-  return CONFIG.SUPABASE_URL + '/rest/v1/links?select=url&order=created_at.asc&apikey=' + CONFIG.SUPABASE_ANON_KEY;
-}
-
 const agentCount = () => Math.max(1, parseInt($('#agentCount').value, 10) || 20);
 const agentFile = () => $('#agentFile').value.trim() || 'file.txt';
 
 function agentPrompt() {
   return [
-    'Kamu membantu project IMPHNEN Anti-Judol mengumpulkan link situs judi online (judol).',
+    'Kamu adalah asisten pengumpul data situs judi online (judol) aktif untuk project IMPHNEN Anti-Judol.',
     '',
-    '1. Fetch (GET) URL berikut. Hasilnya array JSON berisi link judol yang SUDAH tercatat di database:',
-    agentUrl(),
-    '2. Ambil domain dari setiap link tersebut sebagai daftar pengecualian.',
-    '3. Cari link/domain situs judi online lain yang masih aktif dan BELUM ada di daftar itu (bandingkan per domain, abaikan "www." dan path).',
-    '4. Jangan mengulang domain yang sudah ada di database, dan jangan ada duplikat di hasilmu.',
-    '5. Berikan ' + agentCount() + ' link, 1 URL per baris, tanpa penjelasan tambahan. Hapus awalan http:// / https:// (dan www.), tulis domainnya saja, contoh: contoh.com',
-    '6. Tulis hasilnya ke file ' + agentFile() + '.',
-    '',
-    'Jika URL di langkah 1 gagal di-fetch, beri tahu saya dan jangan lanjut mencari.',
+    'Instruksi:',
+    '1. Cari ' + agentCount() + ' link / domain situs judi online yang saat ini aktif.',
+    '2. Hapus awalan protokol (http://, https://) dan www. Tuliskan domainnya saja (contoh: slotgacor77.com).',
+    '3. Pastikan tidak ada duplikasi domain di dalam daftar temuanmu.',
+    '4. Format hasil: tepat 1 domain per baris, tanpa nomor urut, tanda kutip, atau kalimat pembuka/penutup.',
+    '5. Tuliskan seluruh hasilnya ke file ' + agentFile() + '.',
   ].join('\n');
 }
 
 function renderBatches() {
   const box = $('#batches');
+  const nav = $('#batchNavRow');
   box.innerHTML = '';
-  if (!state.batches) return;
-  state.batches.forEach((chunk, i) => {
-    const start = i * BATCH + 1;
+  if (!state.batches || !state.batches.length) {
+    nav.style.display = 'none';
+    return;
+  }
+
+  nav.style.display = 'flex';
+  const totalBatchPages = Math.ceil(state.batches.length / BATCHES_PER_PAGE);
+  const startIdx = (state.batchPage - 1) * BATCHES_PER_PAGE;
+  const currentChunk = state.batches.slice(startIdx, startIdx + BATCHES_PER_PAGE);
+
+  $('#batchPageInfo').textContent = `Menampilkan Bagian ${startIdx + 1} - ${startIdx + currentChunk.length} (dari total ${state.batches.length} bagian)`;
+  $('#prevBatchPage').disabled = state.batchPage <= 1;
+  $('#nextBatchPage').disabled = state.batchPage >= totalBatchPages;
+
+  currentChunk.forEach((chunk, idx) => {
+    const i = startIdx + idx;
+    const startNum = i * BATCH_SIZE + 1;
     const div = document.createElement('div');
     div.className = 'batch';
 
@@ -286,7 +426,7 @@ function renderBatches() {
     strong.textContent = 'Bagian ' + (i + 1);
     const info = document.createElement('span');
     info.className = 'muted';
-    info.textContent = ' link ' + start + '-' + (start + chunk.length - 1) + ' · ' + chunk.length + ' link';
+    info.textContent = ' (link ' + startNum + '-' + (startNum + chunk.length - 1) + ' · ' + chunk.length + ' link)';
     title.append(strong, info);
 
     const copy = document.createElement('button');
@@ -309,16 +449,18 @@ function renderBatches() {
 }
 
 function render() {
-  $('#total').textContent = state.links.length;
+  $('#total').textContent = state.total.toLocaleString();
 
   const pill = $('#dbStatus');
   pill.className = 'pill ' + state.mode;
   pill.textContent = state.mode === 'online'
     ? 'Supabase terhubung'
-    : isConfigured() ? 'Offline — pakai cache lokal' : 'Mode lokal (localStorage)';
+    : isConfigured() ? 'Offline — pakai data lokal' : 'Mode lokal (localStorage)';
 
   const ol = $('#list');
   ol.innerHTML = '';
+  ol.start = (state.page - 1) * PAGE_SIZE + 1;
+
   for (const l of state.links) {
     const li = document.createElement('li');
     const a = document.createElement('a');
@@ -336,8 +478,13 @@ function render() {
   }
   $('#empty').hidden = state.links.length > 0;
 
+  // Pagination Controls
+  const totalPages = Math.max(1, Math.ceil(state.total / PAGE_SIZE));
+  $('#pageInfo').textContent = `Halaman ${state.page} dari ${totalPages.toLocaleString()} (${state.total.toLocaleString()} link)`;
+  $('#prevPage').disabled = state.page <= 1;
+  $('#nextPage').disabled = state.page >= totalPages;
+
   $('#agentPrompt').textContent = agentPrompt();
-  renderBatches();
 }
 
 /* ============ INIT ============ */
@@ -345,33 +492,66 @@ function render() {
 async function init() {
   if (isConfigured()) {
     try {
-      merge(await dbLoad());
       state.mode = 'online';
-      saveLocal(LS_CACHE);
+      await loadCurrentPage();
     } catch (e) {
       state.mode = 'local';
       state.error = e.message;
-      merge(readLocal(LS_CACHE));
+      await loadCurrentPage();
     }
   } else {
-    merge(readLocal(LS_LOCAL));
+    state.mode = 'local';
+    await loadCurrentPage();
   }
-  render();
 }
 
 $('#addForm').addEventListener('submit', onSubmit);
-$('#splitBtn').addEventListener('click', splitBatches);
-$('#resetSplit').addEventListener('click', () => { state.batches = null; render(); });
-$('#copyAll').addEventListener('click', (e) => copyText(state.links.map((l) => l.url).join('\n'), e.currentTarget));
+$('#downloadTxt').addEventListener('click', downloadTxt);
+$('#splitBtn').addEventListener('click', loadBatches);
+$('#resetSplit').addEventListener('click', () => { state.batches = null; renderBatches(); });
+
+$('#prevBatchPage').addEventListener('click', () => {
+  if (state.batchPage > 1) {
+    state.batchPage--;
+    renderBatches();
+  }
+});
+$('#nextBatchPage').addEventListener('click', () => {
+  state.batchPage++;
+  renderBatches();
+});
+
+$('#prevPage').addEventListener('click', () => {
+  if (state.page > 1) {
+    state.page--;
+    loadCurrentPage();
+  }
+});
+$('#nextPage').addEventListener('click', () => {
+  state.page++;
+  loadCurrentPage();
+});
+
+let searchTimer;
+$('#searchInput').addEventListener('input', (e) => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    state.search = e.target.value.trim();
+    state.page = 1;
+    loadCurrentPage();
+  }, 350);
+});
+
 $('#copyPrompt').addEventListener('click', (e) => copyText(agentPrompt(), e.currentTarget));
 $('#deleteAll').addEventListener('click', removeAll);
 ['#agentCount', '#agentFile'].forEach((s) => $(s).addEventListener('input', () => { $('#agentPrompt').textContent = agentPrompt(); }));
+
 function setView(v) {
   state.view = v;
   localStorage.setItem('antijudol.view', v);
   $('#modeDetail').classList.toggle('active', v === 'detail');
   $('#modeSimple').classList.toggle('active', v === 'simple');
-  renderBatches();
+  if (state.batches) renderBatches();
 }
 $('#modeDetail').addEventListener('click', () => setView('detail'));
 $('#modeSimple').addEventListener('click', () => setView('simple'));
