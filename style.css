@@ -128,3 +128,5 @@ button.danger:hover { background: #2a1212; }
 .opt { font-size: 13px; font-weight: 400; }
 label input { width: 120px; margin-left: 6px; }
 input[type="number"] { background: #0b121a; color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+#searchInput { background: #0b121a; color: inherit; border: 1px solid var(--line); border-radius: 8px; }
+#paginationRow, #batchNavRow { padding: 4px 0; border-top: 1px solid #141d27; }
