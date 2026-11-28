@@ -34,32 +34,48 @@
     <div class="row between">
       <h2>Daftar Link</h2>
       <div class="row">
-        <button id="copyAll">Copy Semua</button>
+        <input type="text" id="searchInput" placeholder="Cari domain..." style="max-width: 180px; padding: 6px 10px;">
+        <button id="downloadTxt" class="primary">Download .txt</button>
         <button id="deleteAll" class="danger">Hapus Semua</button>
       </div>
     </div>
     <ol id="list" class="links"></ol>
+    <div class="row between" id="paginationRow" style="margin-top: 12px;">
+      <span id="pageInfo" class="muted" style="font-size: 13px;">Halaman 1</span>
+      <div class="row" style="margin-top: 0;">
+        <button id="prevPage" class="ghost" disabled>&larr; Prev</button>
+        <button id="nextPage" class="ghost" disabled>Next &rarr;</button>
+      </div>
+    </div>
     <p id="empty" class="muted">Belum ada link. Tambahkan lewat form di atas.</p>
   </section>
 
   <section class="card">
     <div class="row between">
-      <h2>Pecah Batch</h2>
+      <h2>Pecah Batch (20 Link/Bagian)</h2>
       <div class="row">
         <div class="seg" role="group" aria-label="Mode tampilan">
           <button id="modeDetail" class="active">Detail</button>
           <button id="modeSimple">Simple</button>
         </div>
-        <button id="splitBtn">Pecah 20 Link / Bagian</button>
-        <button id="resetSplit" class="ghost">Reset Bagian</button>
+        <button id="splitBtn">Muat Pecahan</button>
+        <button id="resetSplit" class="ghost">Tutup</button>
       </div>
     </div>
+    <p class="muted" style="font-size: 13px; margin: 4px 0 10px;">Memecah link dari database per 20 link untuk memudahkan submit bertahap.</p>
     <div id="batches"></div>
+    <div class="row between" id="batchNavRow" style="margin-top: 10px; display: none;">
+      <span id="batchPageInfo" class="muted" style="font-size: 13px;">Bagian 1-10</span>
+      <div class="row" style="margin-top: 0;">
+        <button id="prevBatchPage" class="ghost" disabled>&larr; Batch Sebelumnya</button>
+        <button id="nextBatchPage" class="ghost" disabled>Batch Berikutnya &rarr;</button>
+      </div>
+    </div>
   </section>
 
   <section class="card">
     <h2>Akses AI Agent <span class="muted opt">(Opsional)</span></h2>
-    <p class="muted">Salin prompt ini ke AI Agent. Agent akan fetch daftar link dari database sendiri, lalu mencari link judol baru yang belum ada.</p>
+    <p class="muted">Salin prompt ini ke AI Agent untuk mencari link judol baru langsung tanpa perlu membaca seluruh database.</p>
     <div class="row">
       <label class="muted">Jumlah link <input id="agentCount" type="number" min="1" value="20"></label>
       <label class="muted">Nama file <input id="agentFile" type="text" value="file.txt"></label>
