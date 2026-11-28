@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Database Link Judol — IMPHNEN Anti-Judol</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="wrap">
+  <h1>Database Link Judol</h1>
+  <p class="muted">IMPHNEN Anti-Judol &middot; sumber referensi AI Agent</p>
+  <div class="stats">
+    <span id="total" class="big">0</span>
+    <span class="muted">link terkumpul</span>
+    <span id="dbStatus" class="pill">memuat&hellip;</span>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="card">
+    <h2>Tambah Link</h2>
+    <form id="addForm">
+      <textarea id="input" rows="6" spellcheck="false"
+        placeholder="Tempel banyak link/domain sekaligus (1 baris / dipisah spasi juga boleh)"></textarea>
+      <div class="row">
+        <button type="submit" id="submitBtn" class="primary">Validasi &amp; Simpan</button>
+        <span id="summary" class="summary"></span>
+      </div>
+    </form>
+  </section>
+
+  <section class="card">
+    <div class="row between">
+      <h2>Daftar Link</h2>
+      <div class="row">
+        <button id="copyAll">Copy Semua</button>
+        <button id="deleteAll" class="danger">Hapus Semua</button>
+      </div>
+    </div>
+    <ol id="list" class="links"></ol>
+    <p id="empty" class="muted">Belum ada link. Tambahkan lewat form di atas.</p>
+  </section>
+
+  <section class="card">
+    <div class="row between">
+      <h2>Pecah Batch</h2>
+      <div class="row">
+        <div class="seg" role="group" aria-label="Mode tampilan">
+          <button id="modeDetail" class="active">Detail</button>
+          <button id="modeSimple">Simple</button>
+        </div>
+        <button id="splitBtn">Pecah 20 Link / Bagian</button>
+        <button id="resetSplit" class="ghost">Reset Bagian</button>
+      </div>
+    </div>
+    <div id="batches"></div>
+  </section>
+
+  <section class="card">
+    <h2>Akses AI Agent <span class="muted opt">(Opsional)</span></h2>
+    <p class="muted">Salin prompt ini ke AI Agent. Agent akan fetch daftar link dari database sendiri, lalu mencari link judol baru yang belum ada.</p>
+    <div class="row">
+      <label class="muted">Jumlah link <input id="agentCount" type="number" min="1" value="20"></label>
+      <label class="muted">Nama file <input id="agentFile" type="text" value="file.txt"></label>
+    </div>
+    <pre id="agentPrompt" class="agent" aria-label="Prompt untuk AI Agent"></pre>
+    <div class="row">
+      <button id="copyPrompt" class="primary">Copy ke AI Agent</button>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap muted">Data publik &middot; jangan kunjungi situs yang terdaftar.</footer>
+<script src="app.js"></script>
+</body>
+</html>
